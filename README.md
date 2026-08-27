@@ -1,0 +1,150 @@
+# snow-almanac
+
+Snow telemetry as an almanac: a station registry plus append-only daily
+observations, with a proximity query the atlas repos call to answer "what is
+the snowpack doing near this place right now, and how does that compare to
+normal."
+
+Scaffolded 2026-08-26 via the `build-database` skill, template `price-almanac`
+(no-geo tabular tracking, sortable table viewer, derived metrics computed at
+read time, recurring re-ingest cadence). Coordinates are carried here for the
+proximity join and for nothing else: there is no map, no polygon, and no
+`ultraplan` export.
+
+## Why this is an Almanac
+
+A telemetry site fails the ultraplan membership test. Nobody plans a trip to
+SNOTEL 766. The unit of record is an instrument, which puts it in the same
+category as the asset and transaction rows that got `coastal-parcel-db` and
+`slc-deal-finder` deregistered from the hub in August 2026.
+
+The value is the timeseries. A registry of stations with no observations
+attached is 3,900 dots that answer nothing, so the registry is the index and
+the observation history is the product. That is the Almanac shape, and it puts
+this repo next to `price-almanac` rather than next to the atlases.
+
+`ski-atlas`, `nordic-atlas` and `splitboard-atlas` consume this through a
+crossref id, the same convention `splitboard-atlas.tour` already uses for
+`trailhead_id` and `hut_id`. `splitboard-atlas/schema.sql` has been carrying a
+`refine once SNOTEL-linked` comment on `zone.season_start_typical` since it was
+written; this is what it was waiting for.
+
+## Scope
+
+**In:** the four AWDB networks that measure snow.
+
+| network | what it is                            | active | all time |
+|---------|---------------------------------------|--------|----------|
+| SNTL    | SNOTEL, automated, daily              | 914    | 929      |
+| SNOW    | manual snow courses, monthly readings | 1,128  | 2,708    |
+| SNTLT   | SNOLITE, reduced sensor set           | 58     | 59       |
+| MSNT    | MSNT                                  | 161    | 202      |
+
+Counts measured against the live API on 2026-08-26. SNOTEL is under half of
+the snow point set, and the retired snow-course roster is 2.4x the active one,
+which is where the long manual record lives. `fetch-stations` keeps retired
+stations for that reason.
+
+**Out:** SCAN, USGS, COOP, BOR and the rest of the AWDB roster answer soil,
+streamflow and general climate questions.
+
+**RAWS is excluded.** NIFC publishes 3,220 stations and the network is
+fire-weather instrumentation: wind, humidity, fuel moisture. Most RAWS do not
+measure snow water equivalent and many are unheated or shut down over winter,
+so the selection rule that makes a SNOTEL row worth keeping does not carry
+over. The one NIFC layer named for the exception, `RAWS_Snow_Flags`, is a
+four-row Oregon/Washington join with both snow columns null, so the per-station
+snow capability roster is not published in usable form. Admitting RAWS is a
+research problem before it is an ingest problem, and it stays out until someone
+does that research.
+
+## Data model
+
+Two tables. `station` is the registry, keyed on AWDB's own `stationTriplet`
+("766:UT:SNTL") so the atlas crossrefs point at an upstream-stable id.
+`snow_observation` is append-only.
+
+No column stores a current value or a percent of median. `pct_of_median`,
+`peak_wteq_in`, `days_since_report` and the rest are SQL window functions
+evaluated at read time (`db.SHEET_QUERY`), so the sheet cannot disagree with
+the history behind it.
+
+`snow_observation.median` is the exception that proves the rule: AWDB supplies
+its own 1991-2020 normal for each station and date, and that arrives as an
+upstream reference value stored verbatim, the way `price-almanac` stores a
+catalog list price alongside observed retail prices. The metric derived from
+it is computed and never stored.
+
+An AWDB revision (provisional promoted to validated, or a corrected reading)
+lands as an additional row with a newer `retrieved_at`. Every read-time query
+takes the newest row per (station, date, element), which preserves the
+revision trail while keeping the sheet current.
+
+## Re-fetch contract
+
+`data/stations/*.jsonl` is tracked in git. It is small, and it is the index
+every crossref keys on.
+
+`data/observations/*.jsonl` is gitignored, which inverts the `price-almanac`
+convention this repo was stamped from. price-almanac tracks its observations
+because an LLM agent's finding has no other copy. AWDB is a federal archive
+that serves the same historical values on every request, so any observation
+file here is reproducible with:
+
+```
+uv run snow-almanac fetch-obs --water-year <YYYY> --network SNTL
+```
+
+A full water year of daily values across ~970 active SNOTEL stations runs to
+hundreds of MB, which is the second reason it stays out of git.
+
+## Usage
+
+```bash
+uv sync
+uv run snow-almanac init
+uv run snow-almanac fetch-stations      # AWDB roster to data/stations/stations.jsonl
+uv run snow-almanac load-stations       # registry into SQLite
+uv run snow-almanac fetch-obs -y 2026   # current water year, active SNOTEL
+uv run snow-almanac ingest              # every JSONL in data/observations/
+uv run snow-almanac sheet --state UT
+uv run snow-almanac status
+uv run snow-almanac serve               # viewer on :8753
+```
+
+The join the atlases call:
+
+```bash
+uv run snow-almanac near 40.5829,-111.6551 --radius 15 --elevation 8100
+uv run snow-almanac near 40.5829,-111.6551 --json   # for a crossref script
+```
+
+Store `distance_km` and `elevation_delta_ft` next to any crossref id you write.
+Nearest-station assignment is algorithmic, the same caveat
+`splitboard-atlas.accident.zone_id` already carries. A station 3 km from a
+resort and 900 m below its base is measuring a different snowpack, and
+proximity alone will bind the two.
+
+## AWDB gotcha
+
+The API accepts filter parameters and then ignores them. `networkCds=SNTL`
+returns all 4,391 active stations across twelve networks, and the first row
+comes back as a soil station in Alabama. `stateCds` behaves the same way, which
+`vanrepo/data/source_registry.json` had already logged before this repo
+existed. Every filter in `awdb.py` runs client side, and `fetch_stations`
+prints a note if a response ever arrives pre-filtered, so a future server-side
+fix does not pass unnoticed.
+
+## Viewer
+
+`viewer/` is a sortable table served straight from SQLite by `viewer.py`
+(FastAPI, read-only connections with a busy timeout so it coexists with a
+running ingest). There is no generated `data.json`: a blob export drifts from
+the database between runs, and the sibling atlases have already paid for that.
+
+Columns render only when at least one loaded row carries a value for the key,
+and `app.js` logs a warning when a declared key is absent from the API rows.
+A fill-rate gate on its own cannot tell "no data" from "wrong key", so the
+warning is what keeps a typo from hiding a column permanently.
+
+Port 8753.

@@ -1,0 +1,28 @@
+[project]
+name = "snow-almanac"
+version = "0.1.0"
+description = "Snow telemetry almanac: SNOTEL and snow course station registry, append-only SWE and depth observations, proximity join for the atlas repos"
+readme = "README.md"
+authors = [
+    { name = "wilburwing-art", email = "wilburwing@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.28.1",
+    "rich>=15.0.0",
+    "typer>=0.26.7",
+    "uvicorn>=0.34.0",
+]
+
+[project.scripts]
+snow-almanac = "snow_almanac:main"
+
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+]

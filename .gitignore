@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local data. The DB rebuilds from data/observations/.
+data/*.db
+exports/
+
+# Observation JSONL is NOT tracked here, which inverts the price-almanac
+# convention this repo was stamped from. price-almanac tracks its observations
+# because an LLM agent's finding has no other copy. AWDB is a federal archive
+# with a documented re-fetch path (see README "Re-fetch contract"), so these
+# files are reproducible, and a full water year of daily values across ~970
+# stations runs to hundreds of MB. data/stations/ IS tracked: it is small and
+# it is the index every crossref keys on.
+data/observations/*.jsonl
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/

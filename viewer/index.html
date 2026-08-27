@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Snow Almanac</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header>
+    <h1>Snow Almanac</h1>
+    <p id="summary" class="dim">loading</p>
+  </header>
+  <section id="controls">
+    <input id="search" type="search" placeholder="search name, state, county, triplet">
+    <span id="filters"></span>
+    <label><input type="checkbox" id="reporting"> reporting only</label>
+  </section>
+  <div id="tablewrap"><table id="grid"><thead></thead><tbody></tbody></table></div>
+  <p id="tablefoot" class="dim"></p>
+  <script src="/static/app.js"></script>
+</body>
+</html>
