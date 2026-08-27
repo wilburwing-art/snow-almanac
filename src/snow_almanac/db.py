@@ -66,9 +66,14 @@ CREATE INDEX IF NOT EXISTS idx_station_coords  ON station(lat, lon);
 
 -- Append-only. A value AWDB later revises (provisional to validated, or a
 -- corrected reading) arrives as an additional row with a newer retrieved_at,
--- and the read-time queries take the newest. The UNIQUE constraint includes
--- `value` so a replay of the same JSONL is idempotent while a genuine revision
--- still lands.
+-- and the read-time queries take the newest. Uniqueness includes `value` so a
+-- replay of the same JSONL is idempotent while a genuine revision still lands.
+--
+-- Uniqueness lives in the expression index below rather than in a table-level
+-- UNIQUE(...value): SQLite treats NULLs as distinct in a unique index, so a
+-- row where AWDB reported no reading escaped the constraint and re-inserted on
+-- every replay. That put 97 duplicate rows in the first real ingest here and
+-- made a rebuild disagree with an incremental run.
 CREATE TABLE IF NOT EXISTS snow_observation (
     obs_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     triplet      TEXT NOT NULL REFERENCES station(triplet),
@@ -80,9 +85,11 @@ CREATE TABLE IF NOT EXISTS snow_observation (
     qc_flag      TEXT,
     qa_flag      TEXT,
     retrieved_at TEXT NOT NULL,
-    run_id       TEXT,
-    UNIQUE (triplet, obs_date, element, value)
+    run_id       TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_obs_identity
+    ON snow_observation(triplet, obs_date, element, COALESCE(value, -9.99e30));
 
 CREATE INDEX IF NOT EXISTS idx_obs_station_date ON snow_observation(triplet, obs_date);
 CREATE INDEX IF NOT EXISTS idx_obs_element      ON snow_observation(element, obs_date);
@@ -106,6 +113,21 @@ def migrate(conn: sqlite3.Connection) -> list[str]:
     # Indexes on migrated columns belong here rather than in SCHEMA, which
     # executescript runs before this function and would hit a missing column.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_station_country ON station(country)")
+
+    # A database created before idx_obs_identity existed can hold null-valued
+    # duplicates that the index would now reject. Clear them before it is built,
+    # keeping the earliest row of each group.
+    dupes = conn.execute("""
+        SELECT COUNT(*) FROM (SELECT 1 FROM snow_observation WHERE value IS NULL
+        GROUP BY triplet, obs_date, element HAVING COUNT(*) > 1)""").fetchone()[0]
+    if dupes:
+        conn.execute("""
+            DELETE FROM snow_observation WHERE obs_id NOT IN (
+                SELECT MIN(obs_id) FROM snow_observation WHERE value IS NULL
+                GROUP BY triplet, obs_date, element)
+            AND value IS NULL""")
+        applied.append(f"deduped {dupes} null-valued observation groups")
+        conn.commit()
     if applied:
         conn.commit()
     return applied

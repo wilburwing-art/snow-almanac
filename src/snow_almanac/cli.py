@@ -27,7 +27,7 @@ from .export import export_csv, export_json
 from .ingest import ingest_dir, ingest_observations
 
 app = typer.Typer(help="Snow telemetry almanac: station registry plus append-only SWE history.")
-console = Console()
+console = Console(emoji=False)  # station triplets embed ":ID:", which rich renders as an emoji
 
 STATIONS_JSONL = REPO / "data" / "stations" / "stations.jsonl"
 OBS_DIR = REPO / "data" / "observations"
@@ -81,6 +81,7 @@ def fetch_obs(
     active_only: bool = typer.Option(True, help="Only stations still reporting."),
     state: str = typer.Option(None, help="Limit to one state code, for a cheap trial run."),
     limit: int = typer.Option(0, help="Cap station count, for a cheap trial run."),
+    resume: bool = typer.Option(False, help="Pull only stations absent from this water year's existing files."),
 ) -> None:
     """Pull daily values for a water year and write data/observations/<run>.jsonl."""
     conn = connect()
@@ -99,6 +100,25 @@ def fetch_obs(
     if not triplets:
         raise typer.BadParameter(f"no stations matched network={network} state={state}. Run load-stations first.")
 
+    if resume:
+        # A batch that fails after retries leaves a hole rather than aborting the
+        # run, so the cheap recovery is to diff what landed against what was
+        # asked for. Reads the triplet out of each line rather than trusting a
+        # run to have finished.
+        have: set[str] = set()
+        for f in OBS_DIR.glob(f"wy{water_year}-{network.lower()}-*.jsonl"):
+            with open(f) as fh:
+                for line in fh:
+                    if line.strip():
+                        have.add(json.loads(line)["triplet"])
+        before = len(triplets)
+        triplets = [t for t in triplets if t not in have]
+        console.print(f"[cyan]resume[/cyan] {before} requested, {len(have)} already on disk, "
+                      f"{len(triplets)} to pull")
+        if not triplets:
+            console.print("[green]nothing missing[/green]")
+            return
+
     begin, end = awdb.water_year_bounds(water_year)
     run_id = _run_id()
     console.print(f"[cyan]AWDB /data[/cyan] {len(triplets)} {network} stations, {begin} to {end}")
@@ -116,10 +136,20 @@ def fetch_obs(
             total += len(recs)
             failed.extend(failed_chunk)
 
-    console.print(f"[green]wrote[/green] {total} values to {out}")
+    if total == 0:
+        # A --resume that recovers nothing would otherwise leave an empty file
+        # that the next --resume has to glob and read.
+        out.unlink()
+        console.print("[yellow]no values returned, removed the empty output file[/yellow]")
+    else:
+        console.print(f"[green]wrote[/green] {total} values to {out}")
     if failed:
-        console.print(f"[red]{len(failed)} stations failed after retries[/red]: {', '.join(failed[:8])}"
-                      + (" ..." if len(failed) > 8 else ""))
+        # Triplets embed a state code that rich reads as markup: ":ID:" renders
+        # as an emoji, so an Idaho station comes out as "1305<emoji>SNTL".
+        console.print(f"[red]{len(failed)} stations AWDB could not serve[/red]: "
+                      + ", ".join(failed) )
+        console.print("[dim]Each was isolated by bisection and fails on its own, so a re-run "
+                      "will not recover it. Re-run with --resume once AWDB fixes the station.[/dim]")
         raise typer.Exit(code=1)
 
 

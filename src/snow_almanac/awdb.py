@@ -147,51 +147,75 @@ def fetch_data(
     each date alongside the reading, which is what `pct_of_median` divides by.
     """
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def request(client: httpx.Client, chunk: list[str], tries: int) -> list[dict]:
+        payload = _get(client, "/data", {
+            "stationTriplets": ",".join(chunk),
+            "elements": ",".join(elements),
+            "duration": "DAILY",
+            "beginDate": begin,
+            "endDate": end,
+            "centralTendencyType": "MEDIAN",
+            "returnFlags": "true",
+        }, tries=tries)
+        out: list[dict] = []
+        for station in payload or []:
+            triplet = station.get("stationTriplet")
+            for block in station.get("data") or []:
+                se = block.get("stationElement") or {}
+                if se.get("derivedData"):
+                    continue
+                element, unit = se.get("elementCode"), se.get("storedUnitCode") or ""
+                for v in block.get("values") or []:
+                    out.append({
+                        "triplet": triplet,
+                        "obs_date": v.get("date"),
+                        "element": element,
+                        "value": v.get("value"),
+                        "unit": unit,
+                        "median": v.get("median"),
+                        "qc_flag": v.get("qcFlag"),
+                        "qa_flag": v.get("qaFlag"),
+                        "retrieved_at": retrieved_at,
+                        "run_id": run_id,
+                    })
+        return out
+
+    def request_bisect(client: httpx.Client, chunk: list[str], tries: int = 6) -> tuple[list[dict], list[str]]:
+        """Fetch a chunk, splitting it on failure to isolate the bad station.
+
+        AWDB has stations that 500 on their own and take down any request that
+        includes them: 1302:AK:SNTL fails alone and failed a batch of 20 whose
+        other 19 all succeed individually. Retrying the whole batch cannot help,
+        because the batch is not what is wrong. Halving on failure costs
+        log2(n) extra requests and turns "25 stations lost" into "1 station
+        reported".
+
+        The full retry budget is spent once, at the top. Below a split the
+        batch is already known to fail, so the halves retry twice rather than
+        six times: the first version spent 31s of backoff at each of five
+        levels to isolate one station.
+        """
+        try:
+            return request(client, chunk, tries), []
+        except (httpx.HTTPError, ValueError) as exc:
+            if len(chunk) == 1:
+                print(f"    {chunk[0]} fails alone ({type(exc).__name__}), recording as unavailable")
+                return [], list(chunk)
+            mid = len(chunk) // 2
+            print(f"    splitting {len(chunk)} stations after {type(exc).__name__}")
+            left, lf = request_bisect(client, chunk[:mid], tries=2)
+            right, rf = request_bisect(client, chunk[mid:], tries=2)
+            return left + right, lf + rf
+
     with httpx.Client(follow_redirects=True) as client:
         for i in range(0, len(triplets), batch):
             chunk = triplets[i : i + batch]
-            params = {
-                "stationTriplets": ",".join(chunk),
-                "elements": ",".join(elements),
-                "duration": "DAILY",
-                "beginDate": begin,
-                "endDate": end,
-                "centralTendencyType": "MEDIAN",
-                "returnFlags": "true",
-            }
+            recs, failed = request_bisect(client, chunk)
             done = min(i + batch, len(triplets))
-            try:
-                payload = _get(client, "/data", params)
-            except (httpx.HTTPError, ValueError) as exc:
-                print(f"  [{done}/{len(triplets)}] FAILED {type(exc).__name__}, skipping {len(chunk)} stations")
-                yield [], list(chunk)
-                time.sleep(throttle_s)
-                continue
-
-            out: list[dict] = []
-            for station in payload or []:
-                triplet = station.get("stationTriplet")
-                for block in station.get("data") or []:
-                    se = block.get("stationElement") or {}
-                    element = se.get("elementCode")
-                    unit = se.get("storedUnitCode") or ""
-                    if se.get("derivedData"):
-                        continue
-                    for v in block.get("values") or []:
-                        out.append({
-                            "triplet": triplet,
-                            "obs_date": v.get("date"),
-                            "element": element,
-                            "value": v.get("value"),
-                            "unit": unit,
-                            "median": v.get("median"),
-                            "qc_flag": v.get("qcFlag"),
-                            "qa_flag": v.get("qaFlag"),
-                            "retrieved_at": retrieved_at,
-                            "run_id": run_id,
-                        })
-            print(f"  [{done}/{len(triplets)}] +{len(out)} values")
-            yield out, []
+            note = f", {len(failed)} unavailable" if failed else ""
+            print(f"  [{done}/{len(triplets)}] +{len(recs)} values{note}")
+            yield recs, failed
             time.sleep(throttle_s)
 
 

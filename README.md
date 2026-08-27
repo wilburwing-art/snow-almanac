@@ -54,6 +54,12 @@ AWDB writes the literal string `UNKNOWN` in `countyName` where it has no
 county, on 310 rows. That is stored as an absence, so the viewer renders it as
 an italic "unknown" rather than as data.
 
+Three of the four networks serve `duration=DAILY` and are pulled that way:
+SNTL, MSNT (BC's automated snow pillows, which is what the Canadian
+`splitboard-atlas` zones join to) and SNTLT. `SNOW` is manual snow courses read
+a few times a season, and a DAILY request against one returns `[]`. Those need
+`SEMIMONTHLY` or `MONTHLY` and are registry-only until that fetch is written.
+
 **Out:** SCAN, USGS, COOP, BOR and the rest of the AWDB roster answer soil,
 streamflow and general climate questions.
 
@@ -94,6 +100,15 @@ lands as an additional row with a newer `retrieved_at`. Every read-time query
 takes the newest row per (station, date, element), which preserves the
 revision trail while keeping the sheet current.
 
+Uniqueness lives in the expression index `idx_obs_identity`
+(`triplet, obs_date, element, COALESCE(value, -9.99e30)`) rather than in a
+table-level `UNIQUE(..., value)`. SQLite treats NULLs as distinct in a unique
+index, so a row where AWDB reported no reading escaped the constraint and
+re-inserted on every replay. That put 97 duplicate rows in the first real
+ingest and made `rebuild` disagree with an incremental `ingest`. Replay is
+verified idempotent three ways in `tests/test_append_only.py` and by running
+`ingest`, `ingest` again, and `rebuild` to the same count.
+
 ## Re-fetch contract
 
 `data/stations/*.jsonl` is tracked in git. It is small, and it is the index
@@ -133,21 +148,38 @@ uv run snow-almanac near 40.5829,-111.6551 --radius 15 --elevation 8100
 uv run snow-almanac near 40.5829,-111.6551 --json   # for a crossref script
 ```
 
+Canadian coverage is thinner than US coverage and the default 25 km radius will
+miss it: the nearest station to Whistler is Squamish Upper at 34 km, and it is
+MSNT. Scope a Canadian crossref pass to a wider radius than a US one.
+
 Store `distance_km` and `elevation_delta_ft` next to any crossref id you write.
 Nearest-station assignment is algorithmic, the same caveat
 `splitboard-atlas.accident.zone_id` already carries. A station 3 km from a
 resort and 900 m below its base is measuring a different snowpack, and
 proximity alone will bind the two.
 
-## AWDB gotcha
+## AWDB gotchas
 
-The API accepts filter parameters and then ignores them. `networkCds=SNTL`
+**Filters are accepted and ignored.** `networkCds=SNTL`
 returns all 4,391 active stations across twelve networks, and the first row
 comes back as a soil station in Alabama. `stateCds` behaves the same way, which
 `vanrepo/data/source_registry.json` had already logged before this repo
 existed. Every filter in `awdb.py` runs client side, and `fetch_stations`
 prints a note if a response ever arrives pre-filtered, so a future server-side
 fix does not pass unnoticed.
+
+**One station can fail a whole batch.** `1302:AK:SNTL` returns HTTP 500 on its
+own and returns 500 for any multi-station request that includes it, while the
+other 19 stations in its batch each return 200 alone. Retrying the batch cannot
+help, because the batch is not what is wrong. `fetch_data` halves a failed
+chunk and recurses to the individual station, so one unservable station costs
+one station. The full retry budget is spent once at the top; halves below a
+split retry twice, which cut isolation time from roughly 155s to 36s.
+
+**A transient 500 reads as "request too large".** The first national pull died
+on a 500 and the obvious response was to chunk by a second axis. Re-probing the
+exact failing shape, plus four smaller ones, returned 200 on all five. Probe
+before redesigning.
 
 ## Viewer
 
