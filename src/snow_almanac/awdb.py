@@ -28,17 +28,16 @@ TIMEOUT = 120.0
 DATA_BATCH = 25
 
 
-def _get(client: httpx.Client, path: str, params: dict, tries: int = 5) -> list | dict:
+def _get(client: httpx.Client, path: str, params: dict, tries: int = 6) -> list | dict:
     """GET with backoff. A 4xx is a request this code got wrong and is raised
     immediately; a 5xx or a transport error is retried, because AWDB returns a
     transient 500 on request shapes that succeed on the next attempt. The first
     water-year pull here died on a 500 for a 25-station request that returned
-    200 five minutes later, so the backoff runs to ~30s rather than ~7s."""
+    200 five minutes later. Waits are 1, 2, 4, 8, 16s across 6 attempts (31s
+    total), against the ~7s the first version gave up after."""
     for attempt in range(tries):
         try:
             r = client.get(f"{BASE}{path}", params=params, timeout=TIMEOUT)
-            if 400 <= r.status_code < 500:
-                r.raise_for_status()
             r.raise_for_status()
             return r.json()
         except httpx.HTTPStatusError as exc:
