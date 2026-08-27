@@ -24,3 +24,19 @@ def test_water_year_starts_in_october():
     begin, end = water_year_bounds(2026)
     assert begin == "2025-10-01"
     assert end <= "2026-09-30"
+
+
+def test_unknown_county_stored_as_absence():
+    rec = station_record({"stationTriplet": "1:BC:SNOW", "networkCode": "SNOW",
+                          "name": "x", "stateCode": "BC", "countyName": "UNKNOWN",
+                          "endDate": "2100-01-01 00:00"})
+    assert rec["county"] is None
+
+
+def test_country_derived_from_state():
+    us = station_record({"stationTriplet": "766:UT:SNTL", "networkCode": "SNTL",
+                         "name": "Snowbird", "stateCode": "UT", "endDate": "2100-01-01 00:00"})
+    ca = station_record({"stationTriplet": "1:BC:SNOW", "networkCode": "SNOW",
+                         "name": "x", "stateCode": "BC", "endDate": "2100-01-01 00:00"})
+    assert us["country"] == "US"
+    assert ca["country"] == "CA"

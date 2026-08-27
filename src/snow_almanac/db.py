@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS station (
     network       TEXT NOT NULL,
     name          TEXT NOT NULL,
     state         TEXT,
+    country       TEXT,
     county        TEXT,
     lat           REAL,
     lon           REAL,
@@ -88,6 +89,28 @@ CREATE INDEX IF NOT EXISTS idx_obs_element      ON snow_observation(element, obs
 """
 
 
+def migrate(conn: sqlite3.Connection) -> list[str]:
+    """Add columns introduced after a database was first created.
+
+    CREATE TABLE IF NOT EXISTS leaves an existing table alone, so a new column
+    needs an explicit ALTER. Same convention as the sibling atlases.
+    """
+    applied = []
+    for table, column, ddl in [
+        ("station", "country", "ALTER TABLE station ADD COLUMN country TEXT"),
+    ]:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(ddl)
+            applied.append(f"{table}.{column}")
+    # Indexes on migrated columns belong here rather than in SCHEMA, which
+    # executescript runs before this function and would hit a missing column.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_station_country ON station(country)")
+    if applied:
+        conn.commit()
+    return applied
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     p = Path(path) if path else DB_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -96,11 +119,12 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 
 STATION_FIELDS = (
-    "triplet", "station_id", "network", "name", "state", "county", "lat", "lon",
+    "triplet", "station_id", "network", "name", "state", "country", "county", "lat", "lon",
     "elevation_ft", "huc", "operator", "shef_id", "begin_date", "end_date", "active",
 )
 
@@ -111,15 +135,16 @@ def upsert_station(conn: sqlite3.Connection, row: dict) -> None:
     roster pull omits one."""
     conn.execute(
         """
-        INSERT INTO station (triplet, station_id, network, name, state, county, lat, lon,
+        INSERT INTO station (triplet, station_id, network, name, state, country, county, lat, lon,
                              elevation_ft, huc, operator, shef_id, begin_date, end_date, active)
-        VALUES (:triplet, :station_id, :network, :name, :state, :county, :lat, :lon,
+        VALUES (:triplet, :station_id, :network, :name, :state, :country, :county, :lat, :lon,
                 :elevation_ft, :huc, :operator, :shef_id, :begin_date, :end_date, :active)
         ON CONFLICT(triplet) DO UPDATE SET
             station_id   = excluded.station_id,
             network      = excluded.network,
             name         = excluded.name,
             state        = excluded.state,
+            country      = excluded.country,
             county       = excluded.county,
             lat          = COALESCE(excluded.lat, station.lat),
             lon          = COALESCE(excluded.lon, station.lon),
@@ -182,7 +207,7 @@ counts AS (
            MIN(obs_date) AS first_observed, MAX(obs_date) AS last_observed
     FROM snow_observation GROUP BY triplet
 )
-SELECT s.triplet, s.name, s.network, s.state, s.county,
+SELECT s.triplet, s.name, s.network, s.state, s.country, s.county,
        s.lat, s.lon, s.elevation_ft, s.active,
        w.value  AS wteq_in,
        w.median AS wteq_median_in,

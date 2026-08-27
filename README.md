@@ -45,6 +45,15 @@ the snow point set, and the retired snow-course roster is 2.4x the active one,
 which is where the long manual record lives. `fetch-stations` keeps retired
 stations for that reason.
 
+The roster reaches past the US border: 308 of the 3,898 rows sit in Alberta,
+British Columbia and Yukon, which is the territory `splitboard-atlas` widened
+into in August 2026. `station.country` is derived from the state code so the
+join can be scoped without a lookup at every call site.
+
+AWDB writes the literal string `UNKNOWN` in `countyName` where it has no
+county, on 310 rows. That is stored as an absence, so the viewer renders it as
+an italic "unknown" rather than as data.
+
 **Out:** SCAN, USGS, COOP, BOR and the rest of the AWDB roster answer soil,
 streamflow and general climate questions.
 
@@ -74,6 +83,11 @@ its own 1991-2020 normal for each station and date, and that arrives as an
 upstream reference value stored verbatim, the way `price-almanac` stores a
 catalog list price alongside observed retail prices. The metric derived from
 it is computed and never stored.
+
+AWDB publishes a 1991-2020 normal only for `WTEQ` and `PREC`, and only where a
+station has the record length to support one, so `median` is NULL on `SNWD`,
+`TOBS`, and on newer stations. The viewer renders that as an italic "unknown",
+which keeps it distinguishable from a real zero.
 
 An AWDB revision (provisional promoted to validated, or a corrected reading)
 lands as an additional row with a newer `retrieved_at`. Every read-time query

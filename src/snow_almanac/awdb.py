@@ -81,6 +81,13 @@ def fetch_stations(networks: tuple[str, ...], active_only: bool = False) -> list
     return kept
 
 
+# AWDB's roster is not US-only: 308 of the snow-network rows sit in Alberta,
+# British Columbia and Yukon, which is the same territory splitboard-atlas
+# widened into in August 2026. `country` is derived here so the join can be
+# scoped without a state-code lookup at every call site.
+CANADIAN_STATES = {"AB", "BC", "YK", "SK", "MB", "ON", "QC", "NT", "NU", "NB", "NS", "PE", "NL"}
+
+
 def station_record(s: dict, today: date | None = None) -> dict:
     """One AWDB roster row mapped onto the `station` table's fields.
 
@@ -94,13 +101,20 @@ def station_record(s: dict, today: date | None = None) -> dict:
         active = 1 if end and date.fromisoformat(end) >= today else 0
     except ValueError:
         active = 0
+    # AWDB writes the literal string "UNKNOWN" where it has no county, which
+    # would render as data. Store the absence instead.
+    county = s.get("countyName")
+    if county in ("UNKNOWN", ""):
+        county = None
+    state = s.get("stateCode")
     return {
         "triplet": s.get("stationTriplet"),
         "station_id": s.get("stationId"),
         "network": s.get("networkCode"),
         "name": s.get("name"),
-        "state": s.get("stateCode"),
-        "county": s.get("countyName"),
+        "state": state,
+        "country": "CA" if state in CANADIAN_STATES else "US",
+        "county": county,
         "lat": s.get("latitude"),
         "lon": s.get("longitude"),
         "elevation_ft": s.get("elevation"),

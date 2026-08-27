@@ -8,6 +8,7 @@ const COLUMNS = [
   { key: "name",              label: "name" },
   { key: "network",           label: "net" },
   { key: "state",             label: "st" },
+  { key: "country",           label: "ctry" },
   { key: "county",            label: "county" },
   { key: "elevation_ft",      label: "elev ft",   num: true },
   { key: "wteq_in",           label: "SWE in",    num: true },
