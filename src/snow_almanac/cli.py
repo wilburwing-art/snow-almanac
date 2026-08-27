@@ -23,6 +23,7 @@ from .db import (
     stations_near,
     stats,
 )
+from .crossref import CROSSREF_COLUMNS, TargetSchemaError, crossref as run_crossref
 from .export import export_csv, export_json
 from .ingest import ingest_dir, ingest_observations
 
@@ -288,6 +289,42 @@ def export(
         export_json(conn, json_path)
         console.print(f"[green]wrote[/green] {n} rows to {json_path}")
     conn.close()
+
+
+@app.command()
+def crossref(
+    target: Path = typer.Option(..., help="Sibling atlas SQLite file to write into."),
+    table: str = typer.Option(..., help="Table in the target, e.g. resort."),
+    id_col: str = typer.Option(..., "--id-col", help="Primary key column of that table."),
+    lat_col: str = typer.Option("lat", "--lat-col"),
+    lng_col: str = typer.Option("lng", "--lng-col"),
+    elev_col: str = typer.Option(None, "--elev-col", help="Elevation column. Omit when the table has none; the delta is then written NULL."),
+    elev_unit: str = typer.Option("ft", "--elev-unit", help="Unit of --elev-col: ft or m. ski-atlas stores metres."),
+    radius_km: float = typer.Option(25.0, "--radius", "-r"),
+    where: str = typer.Option(None, help="Extra SQL predicate, e.g. \"superseded_by IS NULL\"."),
+    reporting_only: bool = typer.Option(True, help="Match only stations that have observations. The timeseries is the point of the join."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report the match without writing."),
+) -> None:
+    """Write nearest-station crossref columns into a sibling atlas.
+
+    The target table must already carry the four columns; add them in that
+    repo's own migration first. See README "Crossref into the atlases".
+    """
+    try:
+        rep = run_crossref(
+            target_db=target, snow_db=DB_PATH, table=table, id_col=id_col,
+            lat_col=lat_col, lng_col=lng_col, elev_col=elev_col, elev_unit=elev_unit,
+            radius_km=radius_km, where=where, reporting_only=reporting_only,
+            dry_run=dry_run,
+        )
+    except TargetSchemaError as exc:
+        console.print(f"[red]{exc}[/red]")
+        console.print(f"[dim]columns needed: {', '.join(f'{k} {v}' for k, v in CROSSREF_COLUMNS.items())}[/dim]")
+        raise typer.Exit(code=2)
+    console.print_json(json.dumps(rep, indent=1))
+    if rep["matched"] and not rep["with_elevation_delta"]:
+        console.print("[yellow]no elevation delta on any row[/yellow] "
+                      "(the target has no usable elevation, so proximity is the only evidence stored)")
 
 
 @app.command()

@@ -181,6 +181,61 @@ on a 500 and the obvious response was to chunk by a second axis. Re-probing the
 exact failing shape, plus four smaller ones, returned 200 on all five. Probe
 before redesigning.
 
+## Crossref into the atlases
+
+Each atlas owns its four columns and adds them in its own additive migration
+(`_ensure_columns` in ski-atlas, nordic-atlas and splitboard-atlas). This repo
+only fills them, and `crossref` exits 2 rather than altering a target table it
+does not own:
+
+```
+snow_station_triplet            TEXT
+snow_station_distance_km        REAL
+snow_station_elevation_delta_ft REAL
+snow_station_matched_at         TEXT
+```
+
+Run, as of 2026-08-27:
+
+```bash
+# splitboard-atlas: 60 km, because a zone is a broad avalanche-forecast area
+# and the row's coordinate is its centroid, not a point feature
+uv run snow-almanac crossref --target ~/repos/splitboard-atlas/data/splitboard.db   --table zone --id-col zone_id --radius 60
+
+# ski-atlas: 30 km, point feature. --elev-unit m because that table stores
+# metres while this one stores feet
+uv run snow-almanac crossref --target ~/repos/ski-atlas/data/ski.db   --table resort --id-col resort_id --elev-col elevation_base_m --elev-unit m   --where "superseded_by IS NULL" --radius 30
+
+# nordic-atlas: 30 km, no --elev-col because nordic_area has no elevation
+uv run snow-almanac crossref --target ~/repos/nordic-atlas/data/nordic.db   --table nordic_area --id-col nordic_area_id   --where "superseded_by IS NULL" --radius 30
+```
+
+| target | rows | matched | with elevation delta |
+|---|---|---|---|
+| splitboard-atlas `zone` | 119 | 114 | 0 |
+| ski-atlas `resort` | 6,971 | 375 (337 US, 38 CA) | 127 |
+| nordic-atlas `nordic_area` | 50,886 | 8,245 (6,649 US, 1,596 CA) | 0 |
+
+Every match lands in the US or Canada, which is the whole footprint of the
+AWDB snow networks. **There are zero stations east of -100 longitude**, so
+splitboard-atlas's Presidential Range and Adirondack Park zones can never
+match, and neither can any eastern nordic area. That is a permanent boundary
+of the source rather than a gap to fill.
+
+`--reporting-only` is on by default, so a station with no observations is
+skipped even when it is nearer. The timeseries is the point of the join, and
+the SNOW manual courses have no daily series. Turning it off changes real
+results: at Snowbird the nearer Alta Central snow course wins.
+
+The elevation delta is only computable where the target knows its own
+elevation. ski-atlas fills 127 of 375 (`elevation_base_m` is set on 314 rows
+overall). nordic-atlas has no elevation column and splitboard-atlas's
+`elevation_band_low_ft` is empty on all 120 zones, so the delta is written NULL
+there rather than derived from something else.
+
+A re-run is idempotent, and narrowing the radius clears a row that no longer
+matches instead of leaving a stale id behind.
+
 ## Viewer
 
 `viewer/` is a sortable table served straight from SQLite by `viewer.py`
