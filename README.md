@@ -158,6 +158,140 @@ Nearest-station assignment is algorithmic, the same caveat
 resort and 900 m below its base is measuring a different snowpack, and
 proximity alone will bind the two.
 
+## Timing queries
+
+Ten water years landed on 2026-08-29: **13,377,151 observations, 2016-10-01 to
+2026-08-26, across 1,132 reporting stations.** Until then the database held one
+season, so no comparative question was answerable. The layer that reads them is
+`quality.py`, `timing.py` and `places.py`, and every command in it is
+read-only.
+
+### The plausibility gate comes first
+
+AWDB's own QC flags do not catch physically impossible values, so `qc_flag` is
+not a quality filter. Measured on the live database:
+
+* 187 rows carry a **negative** snow water equivalent and every one of them has
+  an **empty** qc_flag.
+* Four impossible air temperatures carry `V`, AWDB's validated flag, including
+  -415.3 degF at Echo Lake, Colorado.
+* The largest snow water equivalent in the corpus is 816.3 inches, roughly six
+  times the largest credible reading anywhere in it.
+
+`quality.BOUNDS` holds one bound per element with the reason it sits where it
+does, and `quality.plausible_sql` is the single predicate every timing query
+runs behind. Nothing here re-expresses it as a WHERE clause.
+
+```bash
+uv run snow-almanac gate
+```
+
+| element | unit | bound | excluded | qc_flag on the excluded rows |
+|---------|------|-------|----------|------------------------------|
+| WTEQ    | in   | 0 to 200    | 192 | empty on all 192 |
+| SNWD    | in   | 0 to 500    | 2   | E |
+| PREC    | in   | 0 to 300    | 0   | |
+| TOBS    | degF | -85 to 130  | 13  | E on 9, V on 4 |
+
+**207 rows excluded**, plus 16,543 rows carrying no reading at all, which are
+counted apart so "no reading" never reads as a zero. An element with no
+declared bound is reported under `ungated_elements` rather than passing
+through.
+
+### normals
+
+The per-day distribution across the water years on hand, for one station or for
+an atlas place.
+
+```bash
+uv run snow-almanac normals --station 766:UT:SNTL --element SNWD
+uv run snow-almanac normals --atlas splitboard --place "Salt Lake" --month 12
+```
+
+**Ten years is not a climatological normal**, which is defined on thirty. The
+year count rides on every row and the caveat prints under every table, because
+the number is what travels: a median lifted into a trip plan arrives without its
+documentation. Mill Creek Canyon has two years of WTEQ, and its rows say `2`.
+
+The day key is month-day rather than an integer day of water year, so 29
+February needs no leap alignment. It shows up with two or three years behind it
+and `n_years` says so.
+
+### years-meeting
+
+A threshold, a window, and a count of the years that met it. The years come
+back, not only the count.
+
+```bash
+# The motivating question: which Utah nordic areas have had skiable depth by
+# Thanksgiving in at least seven of the last ten years.
+uv run snow-almanac years-meeting --atlas nordic --region Utah   --element SNWD --threshold 12 --by thanksgiving --min-years 7
+```
+
+103 of the 375 Utah nordic areas clear that bar. Those 375 areas resolve to
+only 16 distinct stations and the 103 that clear it sit at 4 of them, which is
+the grain to keep in mind: nordic-atlas is a segment-grain table, so many rows
+share one instrument and the answer is really about those stations.
+
+* `--on 11-27` one day, `--by thanksgiving` water-year start through that day,
+  `--window 12-15:02-28` an explicit range.
+* `--by thanksgiving` resolves **per water year**. Thanksgiving was 22 November
+  in 2018 and 28 November in 2019, and six days of late-November snowfall
+  separate those two questions.
+* `--mode any` is one qualifying day, `--mode all` is every reporting day.
+  `--op le` asks the question downward, for temperature.
+* `--min-days` makes a window carried by a single reading count as no data
+  rather than as a miss.
+
+**The denominator is the station's own record, never the number of years
+asked for.** The Salt Lake splitboard zone matches Mill Creek Canyon, which
+came online in 2024, so it reports `1/2` and names the eight years it cannot
+answer for. Reporting `1/10` there would be a wrong answer rather than a
+cautious one.
+
+Every result carries `snow_station_distance_km` from the crossref. A station
+3 km from a zone and one 48 km away are both "the nearest station" and they are
+not the same claim.
+
+### Places with no station
+
+```bash
+uv run snow-almanac places --atlas nordic --list-regions
+uv run snow-almanac places --atlas splitboard --region UT
+```
+
+All 3,472 nordic areas in Maine, New Hampshire, New York and Vermont have no
+station and never will: **AWDB has zero stations east of -100 longitude.** The
+command says that instead of returning an empty result, which would read as an
+absence of snow rather than an absence of instruments.
+
+### Two performance notes worth keeping
+
+`db.connect_ro` exists because `connect` applies the schema and then runs
+`migrate`, whose null-duplicate check is a full scan of `snow_observation`. At
+13.4 million rows that is 17 seconds before a query command reads anything, and
+the normals query it precedes takes 0.02 seconds.
+
+`INDEXED BY idx_obs_station_date` plus **CROSS JOIN** is what makes the batch
+query fast, and both halves are needed. `INDEXED BY` alone pins which index
+`snow_observation` uses but not the join order, and the planner made
+`snow_observation` the outer loop and scanned all 13.4 million index entries to
+find 16 stations: 20.7 seconds. SQLite does not reorder a CROSS JOIN, so
+writing the small tables first turns the same query into one index range per
+station and window, 0.005 seconds. The database has never been ANALYZEd, which
+is why the planner has no reason to prefer either.
+
+### Tests
+
+```bash
+uv run pytest                      # 100 tests, about 45s
+uv run pytest -m "not livedb"      # 91 tests, 0.13s
+```
+
+Tests marked `livedb` read `data/snow.db` or a sibling atlas and skip when it
+is absent. They pin the excluded counts above, so a change is either new data
+or a moved bound and either one gets looked at.
+
 ## AWDB gotchas
 
 **Filters are accepted and ignored.** `networkCds=SNTL`

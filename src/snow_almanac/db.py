@@ -145,6 +145,29 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def connect_ro(path: Path | None = None) -> sqlite3.Connection:
+    """A read-only connection that runs no schema work.
+
+    `connect` applies SCHEMA and then `migrate`, and migrate's null-duplicate
+    check is a full scan of snow_observation. At 13.4 million rows that is 17
+    seconds, which every query command would otherwise pay before reading a
+    single value: the normals query it precedes takes 0.02 seconds. Opening
+    mode=ro also makes it structurally impossible for a query command to write,
+    which is worth having on its own.
+
+    A caller that needs the schema created or migrated wants `connect`.
+    """
+    p = Path(path) if path else DB_PATH
+    if not p.exists():
+        raise FileNotFoundError(
+            f"no database at {p}. Run `snow-almanac init`, `load-stations` and `ingest` first."
+        )
+    conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
 STATION_FIELDS = (
     "triplet", "station_id", "network", "name", "state", "country", "county", "lat", "lon",
     "elevation_ft", "huc", "operator", "shef_id", "begin_date", "end_date", "active",

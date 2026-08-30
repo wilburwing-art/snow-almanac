@@ -26,3 +26,9 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.0.3",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "livedb: reads data/snow.db or a sibling atlas on disk. Deselect with -m 'not livedb'.",
+]
