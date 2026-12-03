@@ -329,6 +329,8 @@ snow_station_elevation_delta_ft REAL
 snow_station_matched_at         TEXT
 ```
 
+The three targets below are sibling atlas databases in private repos, so these commands will not run from a fresh clone. Any SQLite table with `lat` and `lon` columns works as a `--target`.
+
 Run, as of 2026-08-27:
 
 ```bash
